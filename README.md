@@ -50,7 +50,8 @@ by the application and its tests, verifies the module checksums and runs vet,
 the build and the race suite. Every target binary must start and print help
 as a nonroot user before the image is published.
 
-CI uses the refreshed module files in its build workspace. To reproduce the
+Weekly CI commits changed module files to their source branch only after all
+target builds pass. It stops if the branch has moved. To reproduce the
 update locally, run `go get -u -t ./...` followed by `go mod tidy`. Changes
 that require a different Go import path or a new base repository need a
 source change.
