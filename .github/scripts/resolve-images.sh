@@ -13,12 +13,21 @@ digest() {
   printf '%s\n' "$value"
 }
 
-builder=$(digest golang:latest)
+# Resolve the compiler from one pinned index. Read only the build host's
+# version rather than downloading image metadata for every architecture.
+resolve_builder() {
+  local repo=$1 builder child version
+  builder=$(digest "$repo:latest") || return 1
+  child=$(docker buildx imagetools inspect --raw "$repo@$builder" |
+    jq -er '.manifests[] | select(.platform.os=="linux" and .platform.architecture=="amd64") | .digest') || return 1
+  [[ "$child" =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
+  version=$(docker buildx imagetools inspect "$repo@$child" --format '{{json .Image}}' |
+    jq -er '.config.Env[] | select(startswith("GOLANG_VERSION=")) | split("=")[1]') || return 1
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  printf 'go_image=%s@%s\ngo_version=%s\n' "$repo" "$builder" "$version"
+}
+
+resolve_builder docker.io/library/golang || resolve_builder mirror.gcr.io/library/golang
 runtime=$(digest gcr.io/distroless/static:nonroot)
-version=$(docker buildx imagetools inspect "golang@$builder" --format '{{json .Image}}' |
-  jq -er '.["linux/amd64"].config.Env[] | select(startswith("GOLANG_VERSION=")) | split("=")[1]')
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-printf 'go_image=golang@%s\n' "$builder"
-printf 'go_version=%s\n' "$version"
 printf 'runtime_image=gcr.io/distroless/static@%s\n' "$runtime"
 printf 'runtime_digest=%s\n' "$runtime"
