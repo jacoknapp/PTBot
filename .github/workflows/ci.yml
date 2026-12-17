@@ -11,6 +11,9 @@ permissions:
   contents: read
   packages: write
 
+env:
+  GOTOOLCHAIN: local
+
 concurrency:
   # A simultaneous dev push must never displace a pending main publication.
   # Serialize the weekly refresh with the branch that owns latest.
@@ -39,36 +42,54 @@ jobs:
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.26.12'
-          cache: true
-
-      - name: Validate and test
-        run: |
-          go mod download
-          go vet ./...
-          go build ./...
-          go test -race -count=1 ./...
+      - name: Enable target binary smoke tests
+        uses: docker/setup-qemu-action@v3
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v3
 
+      - name: Resolve current stable Go and distroless runtime
+        id: images
+        shell: bash
+        run: bash .github/scripts/resolve-images.sh >> "$GITHUB_OUTPUT"
+
+      - name: Set up the exact Go compiler used by the builder
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ steps.images.outputs.go_version }}
+          cache: true
+
+      - name: Refresh application and test dependencies
+        if: steps.source.outputs.ref == 'refs/heads/main' || steps.source.outputs.ref == 'refs/heads/dev'
+        run: |
+          set -euo pipefail
+          go get -u -t ./...
+          go mod tidy
+
+      - name: Validate and test
+        env:
+          GO_VERSION: ${{ steps.images.outputs.go_version }}
+        run: |
+          set -euo pipefail
+          test "$(go env GOVERSION)" = "go$GO_VERSION"
+          go mod download
+          go mod verify
+          go vet ./...
+          mkdir -p "$RUNNER_TEMP/ptbot-build"
+          go build -mod=readonly -o "$RUNNER_TEMP/ptbot-build/" ./...
+          go test -race -count=1 ./...
+          go list -m all
+          sha256sum go.mod go.sum > "$RUNNER_TEMP/ptbot-modules.sha256"
+
       - name: Detect supported platforms
         id: platforms
+        env:
+          RUNTIME_IMAGE: ${{ steps.images.outputs.runtime_image }}
         shell: bash
         run: |
           set -euo pipefail
           # The Go builder cross-compiles on the runner's architecture.
           # The runtime image determines the available target platforms.
-          RUNTIME_IMAGE="gcr.io/distroless/static:nonroot"
-
-          if ! command -v jq >/dev/null 2>&1; then
-            sudo apt-get update -y
-            sudo apt-get install -y jq > /dev/null
-          fi
-
           LIST=$(docker buildx imagetools inspect --raw "$RUNTIME_IMAGE" |
             jq -er '[.manifests[] | select(.platform.os == "linux") | .platform |
               .os + "/" + .architecture + (if .variant then "/" + .variant else "" end)] |
@@ -93,6 +114,9 @@ jobs:
           flavor: latest=false
           labels: |
             org.opencontainers.image.revision=${{ steps.source.outputs.revision }}
+            org.opencontainers.image.base.name=gcr.io/distroless/static:nonroot
+            org.opencontainers.image.base.digest=${{ steps.images.outputs.runtime_digest }}
+            io.ptbot.go.version=${{ steps.images.outputs.go_version }}
           tags: |
             type=raw,value=sha-${{ steps.source.outputs.revision }}
             type=ref,event=tag
@@ -111,6 +135,7 @@ jobs:
           REF: ${{ steps.source.outputs.ref }}
         run: |
           set -euo pipefail
+          sha256sum -c "$RUNNER_TEMP/ptbot-modules.sha256"
           if [[ "$REF" == refs/heads/* ]]; then
             current=$(git ls-remote --exit-code origin "$REF" | cut -f1)
             test "$current" = "$(git rev-parse HEAD)"
@@ -122,6 +147,9 @@ jobs:
         with:
           context: .
           file: ./Dockerfile
+          build-args: |
+            GO_IMAGE=${{ steps.images.outputs.go_image }}
+            RUNTIME_IMAGE=${{ steps.images.outputs.runtime_image }}
           pull: true
           no-cache: true
           push: true

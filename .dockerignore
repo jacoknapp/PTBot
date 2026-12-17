@@ -1,0 +1,7 @@
+.git
+.github
+ptbot
+cover.out
+config.json
+data
+.env*
