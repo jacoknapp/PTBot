@@ -12,7 +12,9 @@ permissions:
   packages: write
 
 concurrency:
-  group: images-${{ github.repository }}
+  # A simultaneous main push must never displace a pending dev publication.
+  # Serialize the weekly refresh with the branch that owns latest.
+  group: images-${{ github.repository }}-${{ github.event_name == 'schedule' && 'refs/heads/dev' || github.ref }}
   cancel-in-progress: false
 
 jobs:
