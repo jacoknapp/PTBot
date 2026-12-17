@@ -43,6 +43,18 @@ Both branches rebuild weekly and on pushes. On Docker Hub and GHCR, `:main`
 and `:latest` follow the current tested main build. The development branch
 refreshes its own `:dev` tag independently.
 
+Each build resolves the official stable Go image and the distroless static
+nonroot image by digest. This follows new Go releases and base distribution
+changes on those channels. On both branches CI refreshes the Go modules used
+by the application and its tests, verifies the module checksums and runs vet,
+the build and the race suite. Every target binary must start and print help
+as a nonroot user before the image is published.
+
+CI uses the refreshed module files in its build workspace. To reproduce the
+update locally, run `go get -u -t ./...` followed by `go mod tidy`. Changes
+that require a different Go import path or a new base repository need a
+source change.
+
 ### Docker Compose Example
 ```yaml
 services:

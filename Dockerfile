@@ -1,11 +1,13 @@
-# syntax=docker/dockerfile:1.6
-FROM --platform=$BUILDPLATFORM golang:1.26.12 AS builder
+# syntax=docker/dockerfile:1
+# CI resolves the two floating defaults to exact digests before testing.
+ARG GO_IMAGE=golang:latest
+ARG RUNTIME_IMAGE=gcr.io/distroless/static:nonroot
+FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS builder
 WORKDIR /src
-COPY go.mod ./
-RUN go mod download
+ENV GOTOOLCHAIN=local CGO_ENABLED=0
+COPY go.mod go.sum ./
+RUN go mod download && go mod verify
 COPY . .
-ENV CGO_ENABLED=0
-RUN go mod tidy && go mod download github.com/bwmarrin/discordgo
 ARG TARGETOS
 ARG TARGETARCH
 ARG TARGETVARIANT
@@ -13,11 +15,13 @@ RUN set -eu; \
     if [ "$TARGETARCH" = arm ] && [ -n "$TARGETVARIANT" ]; then \
         export GOARM="${TARGETVARIANT#v}"; \
     fi; \
-    GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -ldflags="-s -w" -o /out/ptbot .
+    GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/ptbot .
 
-FROM gcr.io/distroless/static:nonroot
+FROM ${RUNTIME_IMAGE}
 WORKDIR /app
 COPY --from=builder /out/ptbot /app/ptbot
 USER nonroot:nonroot
+# Exercise each actual target binary without loading a config or logging in.
+RUN ["/app/ptbot", "-h"]
 ENTRYPOINT ["/app/ptbot"]
 CMD ["-config", "/data/config.json"]
