@@ -127,15 +127,15 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           tags: ${{ steps.meta.outputs.tags }}
 
-      - name: Promote tested main to latest
-        if: steps.source.outputs.ref == 'refs/heads/main'
+      - name: Promote tested dev to latest
+        if: steps.source.outputs.ref == 'refs/heads/dev'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
           IMAGE: ${{ vars.IMAGE_NAME }}
           REGISTRY: ${{ vars.REGISTRY }}
         run: |
           set -euo pipefail
-          current=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          current=$(git ls-remote --exit-code origin refs/heads/dev | cut -f1)
           [[ "$current" == "$(git rev-parse HEAD)" ]] || exit 0
           for registry in "$REGISTRY" ghcr.io; do
             docker buildx imagetools create -t "$registry/$IMAGE:latest" "$registry/$IMAGE@${DIGEST:?}"
