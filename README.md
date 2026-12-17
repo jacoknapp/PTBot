@@ -39,9 +39,9 @@ PTBot is a Go-based Discord bot that lets you manage your Pterodactyl servers di
 
 You can run PTBot easily using Docker or Docker Compose. This is the recommended way for production deployments.
 
-The `latest` image follows `dev` on Docker Hub and GHCR. Pushes and weekly
-rebuilds update it only after the checks and multi-platform build pass for
-the current `dev` commit. Use `:main` to follow the main branch.
+Both branches rebuild weekly and on pushes. On Docker Hub and GHCR, `:main`
+and `:latest` follow the current tested main build. The development branch
+refreshes its own `:dev` tag independently.
 
 ### Docker Compose Example
 ```yaml
