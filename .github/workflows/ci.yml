@@ -1,6 +1,8 @@
 name: ci
 
 on:
+  schedule:
+    - cron: '41 6 * * 5'
   push:
     branches: [ "**" ]
     tags:     [ "v*" ]
@@ -9,12 +11,31 @@ permissions:
   contents: read
   packages: write
 
+concurrency:
+  group: images-${{ github.repository }}
+  cancel-in-progress: false
+
 jobs:
-  go-validate:
+  build-and-push:
+    if: github.server_url != 'https://github.com' && github.event_name == 'push'
     runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+    strategy:
+      matrix:
+        source: [event]
+    steps: &build
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.source == 'event' && github.sha || matrix.source }}
+
+      - name: Identify the checked-out revision and channel
+        id: source
+        env:
+          SOURCE: ${{ matrix.source }}
+        run: |
+          ref="$GITHUB_REF"
+          if [ "$SOURCE" != event ]; then ref="refs/heads/$SOURCE"; fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -22,31 +43,12 @@ jobs:
           go-version: '1.26.12'
           cache: true
 
-      - name: Prepare dependencies
+      - name: Validate and test
         run: |
-          go mod tidy
           go mod download
-
-      - name: Vet
-        run: go vet ./...
-
-      - name: Build
-        run: go build -v ./...
-
-      - name: Test
-        run: |
-          if find . -name '*_test.go' | grep -q .; then
-            go test ./...
-          else
-            echo "No tests found; skipping."
-          fi
-
-  build-and-push:
-    needs: go-validate
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+          go vet ./...
+          go build ./...
+          go test -race -count=1 ./...
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v3
@@ -86,11 +88,14 @@ jobs:
           images: |
             ${{ vars.REGISTRY }}/${{ vars.IMAGE_NAME }}
             ghcr.io/${{ vars.IMAGE_NAME }}
+          flavor: latest=false
+          labels: |
+            org.opencontainers.image.revision=${{ steps.source.outputs.revision }}
           tags: |
-            type=sha,prefix=sha-,format=short
+            type=raw,value=sha-${{ steps.source.outputs.revision }}
             type=ref,event=tag
-            type=ref,event=branch
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch,enable=${{ matrix.source == 'event' && github.ref != 'refs/heads/latest' }}
+            type=raw,value=${{ matrix.source }},enable=${{ matrix.source != 'event' }}
 
       - name: Login to external GHCR
         uses: docker/login-action@v3
@@ -99,17 +104,48 @@ jobs:
           username: ${{ secrets.GHCR_USER }}
           password: ${{ secrets.GHCR_TOKEN }}
 
+      - name: Check branch freshness
+        env:
+          REF: ${{ steps.source.outputs.ref }}
+        run: |
+          set -euo pipefail
+          if [[ "$REF" == refs/heads/* ]]; then
+            current=$(git ls-remote --exit-code origin "$REF" | cut -f1)
+            test "$current" = "$(git rev-parse HEAD)"
+          fi
+
       - name: Build and push
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile
           pull: true
+          no-cache: true
           push: true
           platforms: ${{ steps.platforms.outputs.list }}
           labels: ${{ steps.meta.outputs.labels }}
           tags: ${{ steps.meta.outputs.tags }}
 
+      - name: Promote tested main to latest
+        if: steps.source.outputs.ref == 'refs/heads/main'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE: ${{ vars.IMAGE_NAME }}
+          REGISTRY: ${{ vars.REGISTRY }}
+        run: |
+          set -euo pipefail
+          current=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          [[ "$current" == "$(git rev-parse HEAD)" ]] || exit 0
+          for registry in "$REGISTRY" ghcr.io; do
+            docker buildx imagetools create -t "$registry/$IMAGE:latest" "$registry/$IMAGE@${DIGEST:?}"
+          done
 
-
-
+  weekly:
+    if: github.server_url != 'https://github.com' && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [main, dev]
+    steps: *build
